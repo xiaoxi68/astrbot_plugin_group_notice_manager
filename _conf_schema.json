@@ -1,0 +1,33 @@
+{
+  "reply_text": {
+    "type": "string",
+    "description": "触发时机器人回复的文本内容",
+    "default": "td",
+    "hint": "默认发送 td，可根据需要自定义"
+  },
+  "enable_owner_at_all": {
+    "type": "bool",
+    "description": "是否在群主或管理员@全体成员时自动回复",
+    "default": true
+  },
+  "enable_group_notice": {
+    "type": "bool",
+    "description": "是否在检测到群公告时自动回复",
+    "default": true
+  },
+  "allow_admin_as_owner": {
+    "type": "bool",
+    "description": "是否允许管理员触发与群主相同的自动回复",
+    "default": true,
+    "hint": "Napcat 会将群主标记为管理员，建议保持开启"
+  },
+  "group_whitelist": {
+    "type": "list",
+    "description": "限定生效的群号列表，留空则所有群生效",
+    "items": {
+      "type": "string"
+    },
+    "default": []
+  }
+}
+
