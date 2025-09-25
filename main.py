@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from asyncio import Lock
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, Optional, Set
 
@@ -23,7 +24,8 @@ class PluginSettings:
     def from_config(cls, config: Optional[AstrBotConfig]) -> "PluginSettings":
         raw = dict(config or {})
         whitelist = raw.get("group_whitelist") or []
-        reply_text = (raw.get("reply_text") or "td").strip() or "td"
+        text_value = (raw.get("reply_text") or "td").strip()
+        reply_text = text_value if text_value else "td"
         return cls(
             reply_text=reply_text,
             enable_owner_at_all=bool(raw.get("enable_owner_at_all", True)),
@@ -52,15 +54,10 @@ class GroupNoticeManager(Star):
 
     def __init__(self, context: Context, config: Optional[AstrBotConfig] = None):
         super().__init__(context)
-        if config is None:
-            try:
-                self._config = AstrBotConfig()
-            except TypeError:
-                self._config = AstrBotConfig({})
-        else:
-            self._config = config
+        self._config = config or AstrBotConfig({})
         self.settings = PluginSettings.from_config(self._config)
         self._latest_notice_by_group: Dict[str, str] = {}
+        self._group_locks: Dict[str, Lock] = {}
 
     async def initialize(self) -> None:
         logger.info(
@@ -81,27 +78,39 @@ class GroupNoticeManager(Star):
             try:
                 if event.is_admin() and self.settings.allow_admin_as_owner:
                     return True
-            except Exception:
+            except (AttributeError, TypeError) as err:
                 logger.debug("[group_notice_manager] event.is_admin() 调用失败", exc_info=True)
         if self._is_group_owner(event):
             return True
         return False
 
-    def _is_group_owner(self, event: AstrMessageEvent) -> bool:
-        try:
-            group = event.get_group()
-        except TypeError:
-            try:
-                group = event.get_group(event.get_group_id())
-            except Exception:
-                group = None
-        except Exception:
-            logger.debug("[group_notice_manager] get_group 获取群信息失败", exc_info=True)
-            return False
 
+    def _is_group_owner(self, event: AstrMessageEvent) -> bool:
+        group = self._fetch_group(event)
         if group is None:
             return False
+        owner_id = self._extract_group_owner_id(group)
+        if owner_id is None:
+            return False
+        return str(owner_id) == str(event.get_sender_id())
 
+    def _fetch_group(self, event: AstrMessageEvent):
+        try:
+            return event.get_group()
+        except TypeError:
+            group_id = event.get_group_id()
+            if not group_id:
+                return None
+            try:
+                return event.get_group(group_id)
+            except (TypeError, AttributeError) as err:
+                logger.debug("[group_notice_manager] get_group with id failed", exc_info=True)
+                return None
+        except AttributeError as err:
+            logger.debug("[group_notice_manager] get_group 获取群信息失败", exc_info=True)
+            return None
+
+    def _extract_group_owner_id(self, group) -> Optional[str]:
         owner_id = (
             getattr(group, "owner_id", None)
             or getattr(group, "owner", None)
@@ -112,13 +121,12 @@ class GroupNoticeManager(Star):
         if owner_id is None and hasattr(group, "get_owner"):
             try:
                 owner = group.get_owner()
-                if owner:
-                    owner_id = getattr(owner, "user_id", None)
-            except Exception:
+            except AttributeError as err:
                 logger.debug("[group_notice_manager] group.get_owner() 失败", exc_info=True)
-        if owner_id is None:
-            return False
-        return str(owner_id) == str(event.get_sender_id())
+                owner = None
+            if owner:
+                owner_id = getattr(owner, "user_id", None)
+        return owner_id
 
     def _contains_global_mention(
         self, message_chain: Iterable[object], fallback_text: str
@@ -179,14 +187,14 @@ class GroupNoticeManager(Star):
             elif isinstance(raw_message, dict):
                 try:
                     candidates.append(str(raw_message))
-                except Exception:
+                except (TypeError, ValueError):
                     pass
             msg_str = event.message_str or ""
             if msg_str:
                 candidates.append(msg_str)
             try:
                 chain = event.get_messages() or []
-            except Exception:
+            except (AttributeError, TypeError):
                 chain = []
             for segment in chain:
                 segment_repr = repr(segment)
@@ -323,11 +331,16 @@ class GroupNoticeManager(Star):
             )
             return
 
-        previous = self._latest_notice_by_group.get(group_id)
-        if previous == notice_id:
-            return
-        self._latest_notice_by_group[group_id] = notice_id
-        await self._send_notice_reply(client, group_id)
+        lock = self._group_locks.get(group_id)
+        if lock is None:
+            lock = Lock()
+            self._group_locks[group_id] = lock
+        async with lock:
+            previous = self._latest_notice_by_group.get(group_id)
+            if previous == notice_id:
+                return
+            self._latest_notice_by_group[group_id] = notice_id
+            await self._send_notice_reply(client, group_id)
 
     async def _send_notice_reply(self, client, group_id: str) -> None:
         if not self.settings.reply_text:
