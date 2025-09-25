@@ -1,5 +1,5 @@
 name: group_notice_manager
-desc: 当群主发布群公告或@全体时自动响应 "td" 的管理插件
+desc: 当群主,管理员发布群公告或@全体时自动响应 "td" 的管理插件
 version: v0.2.0
 author: 薄暝
 repo: https://github.com/xiaoxi68/astrbot_plugin_group_notice_manager
